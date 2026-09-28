@@ -336,14 +336,14 @@ function render() {
   const allBatteries = stations.flatMap(s => s.bikes.filter(b=>b.isElectric && b.battery!==null).map(b=>b.battery));
 
   const overallAvg = allBatteries.length ? Math.round(allBatteries.reduce((a,b)=>a+b,0)/allBatteries.length) : 0;
-  const lowBattery = allBatteries.filter(b=>b<30).length;
+  const lowBattery = allBatteries.filter(b=>b<20).length;
 
   document.getElementById('summary').innerHTML = `
     <div class="card"><div class="num">${stations.length}</div><div class="label">Stations</div></div>
     <div class="card"><div class="num">${totalBikes}</div><div class="label">Total Bikes Available</div></div>
     <div class="card"><div class="num">${totalEbikes}</div><div class="label">Total E-Bikes</div></div>
     <div class="card"><div class="num">${overallAvg}%</div><div class="label">System-wide Avg E-Bike Battery</div></div>
-    <div class="card"><div class="num">${lowBattery}</div><div class="label">E-Bikes Below 30% Battery</div></div>
+    <div class="card"><div class="num">${lowBattery}</div><div class="label">E-Bikes Below 20% Battery</div></div>
   `;
 
   // --- 20 threshold breakdown cards (uses current batteryThreshold) ---
