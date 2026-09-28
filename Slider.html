@@ -241,7 +241,7 @@ function updateBatteryDiagram(val) {
   let bars, color, label;
   if (val <= 20)      { bars = 1; color = '#d9534f'; label = 'Critical (0–20%)'; }
   else if (val <= 40) { bars = 2; color = '#e07b00'; label = 'Low (21–40%)'; }
-  else if (val <= 60) { bars = 3; color = '#e0a800'; label = 'Mids (41–60%)'; }
+  else if (val <= 60) { bars = 3; color = '#e0a800'; label = 'Med (41–60%)'; }
   else if (val <= 80) { bars = 4; color = '#5b9e2e'; label = 'Good (61–80%)'; }
   else                { bars = 5; color = '#2e9e3f'; label = 'Full (81–100%)'; }
 
