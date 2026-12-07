@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Indego E-Bike Battery Dashboard</title>
+
+<!-- Leaflet library for the embedded map (CSS + JS from CDN) -->
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css" />
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+
+<style>
+  /* ---------- Page-wide layout / typography ---------- */
+  body { font-family: -apple-system, Arial, sans-serif; margin: 0; background: #f4f5f7; color: #1a1a1a; }
+  header { background: #00263a; color: #fff; padding: 16px 24px; }
+  header h1 { margin: 0; font-size: 20px; }
+  header p { margin: 4px 0 0; font-size: 13px; color: #b8c4cc; }
+
+  /* ---------- Top controls bar (search box, refresh button, status text) ---------- */
+  .controls { padding: 12px 24px; background: #fff; border-bottom: 1px solid #ddd; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  input, button { padding: 8px 12px; border: 1px solid #ccc; border-radius: 6px; font-size: 14px; }
+  button { background: #00b6e3; color: #fff; border: none; cursor: pointer; font-weight: 600; }
+  button:hover { background: #0095bd; }
+
+  /* ---------- Summary "stat card" rows (Stations / Total Bikes / etc.) ---------- */
+  .summary { display: flex; gap: 16px; padding: 16px 24px; flex-wrap: wrap; }
+  .summary.tight { padding-top: 0; }
+  .card { background: #fff; border-radius: 8px; padding: 12px 18px; box-shadow: 0 1px 3px rgba(0,0,0,0.08); min-width: 140px; }
+  .card .num { font-size: 26px; font-weight: 700; }
+  .card .label { font-size: 12px; color: #666; }
+  .card.good .num { color: #2e9e3f; }
+  .card.warn .num { color: #d9534f; }
+
+  /* ---------- Main station table ---------- */
+  table { width: 100%; border-collapse: collapse; background: #fff; }
+  th, td { padding: 8px 12px; border-bottom: 1px solid #eee; text-align: left; font-size: 13px; vertical-align: top; }
+  th { background: #f0f2f4; cursor: pointer; position: sticky; top: 0; } /* sticky header + clickable for sorting */
+  tr:hover { background: #f9fbfc; }
+  .ebike-count { font-weight: 700; color: #00263a; }
+  .table-wrap { max-height: 65vh; overflow-y: auto; margin: 0 24px 24px; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
+
+  /* ---------- Informational note boxes ---------- */
+  .note { padding: 12px 24px; font-size: 12px; color: #666; background: #fff8e1; border-top: 1px solid #f0e0a0; border-bottom: 1px solid #f0e0a0; }
+  .status { font-size: 12px; padding: 0 24px; color: #777; }
+  .panel-total { margin: 8px 0 0; font-size: 13px; font-weight: 700; color: #00263a; }
+
+  /* ---------- Per-bike battery "pill" badges ---------- */
+  .pill { display: inline-block; padding: 2px 6px; margin: 2px; border-radius: 10px; font-size: 11px; color: #fff; font-weight: 600; min-width: 30px; text-align: center; }
+  .b-high { background: #2e9e3f; }   /* battery >= 60% : green  */
+  .b-mid  { background: #e0a800; }   /* 30% <= battery < 60% : yellow */
+  .b-low  { background: #d9534f; }   /* battery < 30% : red */
+  .b-unavail { opacity: 0.45; text-decoration: line-through; } /* bike exists but isAvailable === false (not rentable) */
+
+  .toggle-btn { background: none; border: none; color: #00b6e3; cursor: pointer; font-size: 12px; text-decoration: underline; padding: 0; }
+
+  /* ---------- Battery threshold slider control ---------- */
+  .slider-wrap { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 10px 24px; background: #f0f8ff; border-bottom: 1px solid #c8e4f8; }
+  .slider-wrap label { font-size: 13px; font-weight: 600; color: #00263a; white-space: nowrap; }
+  input[type=range] { width: 180px; accent-color: #00b6e3; cursor: pointer; padding: 0; border: none; background: none; }
+  .slider-val { font-size: 14px; font-weight: 700; color: #d9534f; min-width: 38px; }
+  .slider-wrap button { padding: 6px 14px; font-size: 13px; }
+
+  /* ---------- SVG battery icon in the slider area ---------- */
+  .batt-diagram { display: flex; align-items: center; gap: 6px; }
+  .batt-diagram svg { display: block; }
+
+  /* ---------- Side-by-side "low battery" panels + map ---------- */
+  .panels-row { display: flex; gap: 16px; margin: 0 24px 24px; flex-wrap: wrap; }
+  .panel { flex: 1; min-width: 280px; margin: 0; }
+</style>
+</head>
+<body>
+
+<!-- ============================ HEADER ============================ -->
+<header>
+  <h1>Ride Indego – Live Station, E-Bike &amp; Battery Dashboard</h1>
+<!--  <p>Data source: https://bts-status.bicycletransit.workers.dev/phl (unofficial Bicycle Transit Systems status feed)</p>  -->
+</header>
+
+<!-- Explanatory note about where the data comes from and its limitations 
+<div class="note">
+  <strong>Endpoint note:</strong> The official GBFS feed (<code>gbfs.bcycle.com/bcycle_indego/gbfs.json</code> → station_information / station_status) does <em>not</em> expose per-bike battery levels. This dashboard instead uses the unofficial endpoint <code>https://bts-status.bicycletransit.workers.dev/phl</code>, which returns per-station <code>bikes[]</code> arrays including <code>isElectric</code>, <code>isAvailable</code>, and <code>battery</code> (0-100, null for classic bikes). This endpoint is undocumented/internal — it may change or be discontinued without notice.
+</div> -->
+
+<!-- ============================ SUMMARY CARDS ============================ -->
+<!-- Filled in by render(): total stations, total bikes, total e-bikes, avg battery, count below 30% -->
+<div class="summary" id="summary"></div>
+<!-- Filled in by render(): % of e-bikes above/below the battery threshold -->
+<div class="summary" id="threshold"></div>
+<!-- Filled in by render(): top-10 total + projected system-wide low % if those bikes are all brought above the threshold -->
+<div class="summary tight" id="projection"></div>
+
+<!-- ============================ LOW-BATTERY PANELS + MAP ============================ -->
+<div class="panels-row">
+
+  <!-- Panel 1: Top 10 stations ranked by NUMBER of low-battery e-bikes, with a Google Maps driving link -->
+  <div class="note panel" id="routeSection">
+    <strong>Top 10 stations with most e-bikes below 20% battery — driving route</strong>
+    <div id="routePanel"></div>
+  </div>
+
+  <!-- Panel 2: Same set of low-battery stations, but ordered by straight-line distance from the start point -->
+  <div class="note panel" id="distanceSection">
+    <strong>Same stations, ordered nearest-neighbor (each stop closest to the previous one)</strong>
+    <div id="distancePanel"></div>
+  </div>
+
+  <!-- Leaflet map showing the start point + markers for the low-battery stations -->
+  <div id="map" class="panel" style="height: 400px; border-radius: 8px;"></div>
+</div>
+
+
+
+<div class="slider-wrap">
+  <label for="barSelect">Low battery threshold (battery bars):</label>
+
+  <!-- Live-updating battery SVG diagram -->
+  <div class="batt-diagram">
+    <svg id="battSvg" width="46" height="24" viewBox="0 0 46 24" xmlns="http://www.w3.org/2000/svg">
+      <rect x="1" y="2" width="38" height="20" rx="3" ry="3" fill="none" stroke="#444" stroke-width="2"/>
+      <rect x="39" y="8" width="5" height="8" rx="2" fill="#444"/>
+      <rect id="bar1" x="4"  y="5" width="5" height="14" rx="1" fill="#ccc"/>
+      <rect id="bar2" x="11" y="5" width="5" height="14" rx="1" fill="#ccc"/>
+      <rect id="bar3" x="18" y="5" width="5" height="14" rx="1" fill="#ccc"/>
+      <rect id="bar4" x="25" y="5" width="5" height="14" rx="1" fill="#ccc"/>
+      <rect id="bar5" x="32" y="5" width="5" height="14" rx="1" fill="#ccc"/>
+    </svg>
+    <span id="battLabel" style="font-size:11px;color:#555;min-width:70px;"></span>
+  </div>
+
+  <select id="barSelect" onchange="onBarsChange()">
+    <option value="1" selected>1 bar</option>
+    <option value="2">2 bars</option>
+    <option value="3">3 bars</option>
+    <option value="4">4 bars</option>
+    <option value="5">5 bars</option>
+  </select>
+  <span class="slider-val" id="sliderDisplay">below 20%</span>
+</div>
+
+
+<!-- ============================ CONTROLS ============================ -->
+<div class="controls">
+  <input id="search" type="text" placeholder="Search station name or address...">
+  <button onclick="loadData()">Refresh Data</button>
+  <span class="status" id="status">Loading...</span>
+</div>
+
+
+<!-- ============================ MAIN STATION TABLE ============================ -->
+<div class="table-wrap">
+<table id="stationTable">
+  <thead>
+    <tr>
+      <th onclick="sortBy('id')">Station ID</th>
+      <th onclick="sortBy('name')">Station Name</th>
+      <th onclick="sortBy('bikesAvailable')">Total Bikes</th>
+      <th onclick="sortBy('electricBikesAvailable')">E-Bikes</th>
+      <th onclick="sortBy('avgBattery')">Avg E-Bike Battery</th>
+      <th data-col="lowCount" onclick="sortBy('lowCount')">E-Bikes &lt;20%</th>
+      <th>Per-Bike Battery (%)</th>
+    </tr>
+  </thead>
+  <tbody id="tbody"></tbody>
+</table>
+</div>
+
+<script>
+/* =================================================================
+   GLOBAL STATE
+   ================================================================= */
+
+let stations = [];
+let sortKey = 'lowCount', sortDir = -1;
+let batteryThreshold = 20;
+
+const START_COORD = [39.916190, -75.183320];           // [lat, lon] for Leaflet
+const START_STR = '39.916190,-75.183320';              // "lat,lon" string for Google Maps URL
+
+let map, markerLayer;
+
+
+/* =================================================================
+   HELPER FUNCTIONS
+   ================================================================= */
+
+function batteryClass(b) {
+  if (b >= 60) return 'b-high';
+  if (b >= 30) return 'b-mid';
+  return 'b-low';
+}
+
+function haversineMiles(lat1, lon1, lat2, lon2) {
+  const R = 3958.8;
+  const toRad = deg => deg * Math.PI / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a = Math.sin(dLat/2) ** 2 +
+            Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon/2) ** 2;
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+  return R * c;
+}
+
+
+/* =================================================================
+   BATTERY DIAGRAM + SLIDER
+   ================================================================= */
+
+// Each battery bar represents 20%: N bars => "low" means below N*20%.
+// Fires when the bar selection changes; applies immediately.
+function onBarsChange() {
+  const bars = parseInt(document.getElementById('barSelect').value);
+  batteryThreshold = bars * 20;
+  document.getElementById('sliderDisplay').textContent = 'below ' + batteryThreshold + '%';
+  updateBatteryDiagram(bars);
+  if (stations.length) applyThreshold();
+}
+
+function updateBatteryDiagram(bars) {
+  const styles = {
+    1: ['#d9534f', 'Critical (0–20%)'],
+    2: ['#e07b00', 'Low (0–40%)'],
+    3: ['#e0a800', 'Med (0–60%)'],
+    4: ['#5b9e2e', 'Good (0–80%)'],
+    5: ['#2e9e3f', 'All (0–100%)']
+  };
+  const [color, label] = styles[bars];
+
+  for (let i = 1; i <= 5; i++) {
+    document.getElementById('bar' + i).setAttribute('fill', i <= bars ? color : '#ddd');
+  }
+  document.getElementById('battLabel').textContent = label;
+}
+
+function applyThreshold() {
+  stations = stations.map(s => ({
+    ...s,
+    lowCount: s.bikes.filter(b => b.isElectric && b.isAvailable && b.battery !== null && b.battery < batteryThreshold).length
+  }));
+
+  render();
+}
+
+
+/* =================================================================
+   DATA LOADING
+   ================================================================= */
+
+async function loadData() {
+  document.getElementById('status').textContent = 'Loading...';
+  try {
+    const res = await fetch('https://bts-status.bicycletransit.workers.dev/phl');
+    const data = await res.json(); // GeoJSON FeatureCollection
+
+    stations = data.features.map(f => {
+      const p = f.properties;
+
+      const ebikes = (p.bikes || []).filter(b => b.isElectric && b.battery !== null);
+
+      const avgBattery = ebikes.length
+        ? Math.round(ebikes.reduce((a,b)=>a+b.battery,0) / ebikes.length)
+        : null;
+
+      // Only rentable (isAvailable) e-bikes count toward "low battery".
+      const lowCount = (p.bikes || []).filter(b => b.isElectric && b.isAvailable && b.battery !== null && b.battery < batteryThreshold).length;
+
+      return {
+        id: p.id,
+        name: p.name,
+        lat: p.latitude,
+        lon: p.longitude,
+        bikesAvailable: p.bikesAvailable,
+        electricBikesAvailable: p.electricBikesAvailable,
+        bikes: p.bikes || [],
+        avgBattery: avgBattery === null ? -1 : avgBattery,
+        lowCount: lowCount
+      };
+    });
+
+    document.getElementById('status').textContent =
+      'Last updated: ' + new Date(data.last_updated).toLocaleTimeString();
+
+    render();
+  } catch (e) {
+    document.getElementById('status').textContent = 'Error loading data: ' + e.message;
+  }
+}
+
+
+/* =================================================================
+   RENDERING
+   ================================================================= */
+
+function render() {
+
+  // --- Filter + sort the main table rows based on search box + current sort column ---
+  const q = document.getElementById('search').value.toLowerCase();
+  let rows = stations.filter(s => s.name.toLowerCase().includes(q));
+  rows.sort((a,b) => (a[sortKey] > b[sortKey] ? 1 : -1) * sortDir);
+
+  // --- System-wide totals for the top summary cards ---
+  const totalBikes = stations.reduce((a,s)=>a+s.bikesAvailable,0);
+  const totalEbikes = stations.reduce((a,s)=>a+s.electricBikesAvailable,0);
+
+  const allBatteries = stations.flatMap(s => s.bikes.filter(b=>b.isElectric && b.battery!==null).map(b=>b.battery));
+
+  const overallAvg = allBatteries.length ? Math.round(allBatteries.reduce((a,b)=>a+b,0)/allBatteries.length) : 0;
+  // Batteries of rentable e-bikes only: basis for all low-battery counts and percentages.
+  const availBatteries = stations.flatMap(s => s.bikes.filter(b=>b.isElectric && b.isAvailable && b.battery!==null).map(b=>b.battery));
+  const lowBattery = availBatteries.filter(b=>b<20).length;
+
+  document.getElementById('summary').innerHTML = `
+    <div class="card"><div class="num">${stations.length}</div><div class="label">Stations</div></div>
+    <div class="card"><div class="num">${totalBikes}</div><div class="label">Total Bikes Available</div></div>
+    <div class="card"><div class="num">${totalEbikes}</div><div class="label">Total E-Bikes</div></div>
+    <div class="card"><div class="num">${overallAvg}%</div><div class="label">System-wide Avg E-Bike Battery</div></div>
+    <div class="card"><div class="num">${lowBattery}</div><div class="label">E-Bikes Below 20% Battery</div></div>
+  `;
+
+  // --- Threshold breakdown cards (uses current batteryThreshold) ---
+  const below20 = availBatteries.filter(b=>b<batteryThreshold).length;
+  const above20 = availBatteries.length - below20;
+  const pctBelow = availBatteries.length ? (below20/availBatteries.length*100).toFixed(1) : '0.0';
+  const pctAbove = availBatteries.length ? (above20/availBatteries.length*100).toFixed(1) : '0.0';
+
+  document.getElementById('threshold').innerHTML = `
+    <div class="card"><div class="num">${pctBelow}%</div><div class="label">E-Bikes Below ${batteryThreshold}% Battery (${below20})</div></div>
+    <div class="card"><div class="num">${pctAbove}%</div><div class="label">E-Bikes Above ${batteryThreshold}% Battery (${above20})</div></div>
+  `;
+
+  // --- Top 10 low-battery stations (shared by both panels) ---
+  const stationLowByCount = stations
+    .filter(s => s.lowCount > 0)
+    .sort((a,b) => b.lowCount - a.lowCount)
+    .slice(0, 10);
+
+  // NEW: total number of low-battery e-bikes across the top 10 stations.
+  const top10Total = stationLowByCount.reduce((a, s) => a + s.lowCount, 0);
+
+  // NEW: projection. If every low e-bike at those stations is swapped/charged
+  // back above the threshold, the system-wide low count drops by top10Total.
+  const projectedBelow = Math.max(0, below20 - top10Total);
+  const pctProjected = availBatteries.length ? (projectedBelow / availBatteries.length * 100).toFixed(1) : '0.0';
+  const pctDrop = (parseFloat(pctBelow) - parseFloat(pctProjected)).toFixed(1);
+  const shareOfLow = below20 ? (top10Total / below20 * 100).toFixed(1) : '0.0';
+
+  document.getElementById('projection').innerHTML = `
+    <div class="card warn"><div class="num">${top10Total}</div><div class="label">Low-battery e-bikes at top 10 stations (${shareOfLow}% of all low)</div></div>
+    <div class="card good"><div class="num">${pctProjected}%</div><div class="label">Projected system-wide below ${batteryThreshold}% after servicing top 10 (${projectedBelow} bikes, down ${pctDrop} pts from ${pctBelow}%)</div></div>
+  `;
+
+  document.getElementById('routeSection').querySelector('strong').textContent =
+    `Top 10 stations with most e-bikes below ${batteryThreshold}% battery — driving route`;
+  document.getElementById('distanceSection').querySelector('strong').textContent =
+    `Same stations (below ${batteryThreshold}%), ordered nearest-neighbor`;
+
+  document.querySelector('th[data-col="lowCount"]').textContent = `E-Bikes <${batteryThreshold}%`;
+
+  if (stationLowByCount.length) {
+
+    // Totals line shown in both panels.
+    const totalLine = `<p class="panel-total">Total: ${top10Total} low-battery e-bikes across these ${stationLowByCount.length} stations<br>Projected system-wide below ${batteryThreshold}% after servicing: ${pctProjected}% (from ${pctBelow}%)</p>`;
+
+    // ---- Panel 1: ordered by low-battery count (driving route) ----
+    let routeHtml = '<ol>' + stationLowByCount.map(s =>
+      `<li>${s.name} (Station ${s.id}) — ${s.lowCount} low-battery e-bike(s)</li>`
+    ).join('') + '</ol>';
+    routeHtml += totalLine;
+
+    const waypoints = stationLowByCount.slice(0, -1).map(s => `${s.lat},${s.lon}`).join('|');
+    const destination = `${stationLowByCount[stationLowByCount.length-1].lat},${stationLowByCount[stationLowByCount.length-1].lon}`;
+    let url = `https://www.google.com/maps/dir/?api=1&origin=${START_STR}&destination=${destination}&travelmode=driving`;
+    if (waypoints) url += `&waypoints=${encodeURIComponent(waypoints)}`;
+
+    routeHtml += `<p>Starting point fixed at <code>${START_STR}</code>.</p>`;
+    routeHtml += `<p><a href="${url}" target="_blank">Open driving route in Google Maps</a></p>`;
+    document.getElementById('routePanel').innerHTML = routeHtml;
+
+    // ---- Panel 2: nearest-neighbor route ----
+    const remaining = [...stationLowByCount];
+    const nnRoute = [];
+    let currentLat = START_COORD[0], currentLon = START_COORD[1];
+
+    while (remaining.length) {
+      let nearestIdx = 0;
+      let nearestDist = haversineMiles(currentLat, currentLon, remaining[0].lat, remaining[0].lon);
+      for (let i = 1; i < remaining.length; i++) {
+        const d = haversineMiles(currentLat, currentLon, remaining[i].lat, remaining[i].lon);
+        if (d < nearestDist) { nearestDist = d; nearestIdx = i; }
+      }
+      const next = remaining.splice(nearestIdx, 1)[0];
+      nnRoute.push({ ...next, legDistance: nearestDist });
+      currentLat = next.lat;
+      currentLon = next.lon;
+    }
+
+    let distanceHtml = '<ol>' + nnRoute.map(s =>
+      `<li>${s.name} (Station ${s.id}) — ${s.legDistance.toFixed(2)} mi from previous stop, ${s.lowCount} low-battery e-bike(s)</li>`
+    ).join('') + '</ol>';
+    distanceHtml += totalLine;
+
+    const nnWaypoints = nnRoute.slice(0, -1).map(s => `${s.lat},${s.lon}`).join('|');
+    const nnDestination = `${nnRoute[nnRoute.length-1].lat},${nnRoute[nnRoute.length-1].lon}`;
+    let nnUrl = `https://www.google.com/maps/dir/?api=1&origin=${START_STR}&destination=${nnDestination}&travelmode=driving`;
+    if (nnWaypoints) nnUrl += `&waypoints=${encodeURIComponent(nnWaypoints)}`;
+
+    distanceHtml += `<p>Starting point fixed at <code>${START_STR}</code>.</p>`;
+    distanceHtml += `<p><a href="${nnUrl}" target="_blank">Open driving route in Google Maps</a></p>`;
+    document.getElementById('distancePanel').innerHTML = distanceHtml;
+
+    updateMap(stationLowByCount);
+
+  } else {
+    const none = `<p>No stations currently have e-bikes below ${batteryThreshold}% battery.</p>`;
+    document.getElementById('routePanel').innerHTML = none;
+    document.getElementById('distancePanel').innerHTML = none;
+    updateMap([]);
+  }
+
+  // --- Build the main station table rows ---
+  document.getElementById('tbody').innerHTML = rows.map(s => {
+    const ebikes = s.bikes.filter(b => b.isElectric);
+    const pills = ebikes.map(b => {
+      const cls = batteryClass(b.battery ?? 0);
+      const unavail = b.isAvailable ? '' : ' b-unavail';
+      const title = `Dock ${b.dockNumber}${b.isAvailable ? '' : ' (not rentable)'}`;
+      return `<span class="pill ${cls}${unavail}" title="${title}">${b.battery}%</span>`;
+    }).join('');
+
+    return `
+    <tr>
+      <td>${s.id}</td>
+      <td>${s.name}</td>
+      <td>${s.bikesAvailable}</td>
+      <td class="ebike-count">${s.electricBikesAvailable}</td>
+      <td>${s.avgBattery >= 0 ? s.avgBattery + '%' : '—'}</td>
+      <td>${s.lowCount}</td>
+      <td>${pills || '—'}</td>
+    </tr>`;
+  }).join('');
+}
+
+
+/* =================================================================
+   TABLE SORTING
+   ================================================================= */
+
+function sortBy(key) {
+  if (sortKey === key) sortDir *= -1; else { sortKey = key; sortDir = -1; }
+  render();
+}
+
+
+/* =================================================================
+   MAP (Leaflet)
+   ================================================================= */
+
+function initMap() {
+  map = L.map('map').setView(START_COORD, 12);
+
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '&copy; OpenStreetMap contributors'
+  }).addTo(map);
+
+  markerLayer = L.layerGroup().addTo(map);
+
+  L.marker(START_COORD, {
+    icon: L.divIcon({className: '', html: '<div style="background:#00263a;color:#fff;border-radius:50%;width:14px;height:14px;border:2px solid #fff;"></div>'})
+  }).addTo(map).bindPopup('Start point');
+}
+
+function updateMap(stationList) {
+  markerLayer.clearLayers();
+
+  if (!stationList.length) return;
+
+  stationList.forEach((s, i) => {
+    L.marker([s.lat, s.lon])
+      .addTo(markerLayer)
+      .bindPopup(`#${i+1}: ${s.name} (Station ${s.id})<br>${s.lowCount} e-bike(s) &lt;${batteryThreshold}%`);
+  });
+
+  const points = [START_COORD, ...stationList.map(s => [s.lat, s.lon])];
+  map.fitBounds(L.latLngBounds(points), {padding: [30,30]});
+}
+
+
+/* =================================================================
+   INITIALIZATION
+   ================================================================= */
+
+document.getElementById('search').addEventListener('input', render);
+
+initMap();
+onBarsChange();
+loadData();
+setInterval(loadData, 60000);
+</script>
+</body>
+</html>
