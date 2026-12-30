@@ -100,7 +100,7 @@
 
   <!-- Panel 2: Same set of low-battery stations, but ordered by straight-line distance from the start point -->
   <div class="note panel" id="distanceSection">
-    <strong>Same stations, ordered (each stop closest to the previous one)</strong>
+    <strong>Same stations, ordered nearest-neighbor (each stop closest to the previous one)</strong>
     <div id="distancePanel"></div>
   </div>
 
@@ -343,8 +343,30 @@ function render() {
   const pctDrop = (parseFloat(pctBelow) - parseFloat(pctProjected)).toFixed(1);
   const shareOfLow = below20 ? (top10Total / below20 * 100).toFixed(1) : '0.0';
 
+  // Bar-level breakdown of the low e-bikes at the top 10 stations (rentable bikes only).
+  // Each battery bar = 20%: bar k covers [(k-1)*20, k*20). Selecting N bars means "below N*20%",
+  // which includes every lower bar level, so the levels below sum to top10Total.
+  const selectedBars = batteryThreshold / 20;
+  const barCounts = [];
+  for (let k = 1; k <= selectedBars; k++) {
+    const lo = (k - 1) * 20, hi = k * 20;
+    barCounts.push(stationLowByCount.reduce((a, s) =>
+      a + s.bikes.filter(b => b.isElectric && b.isAvailable && b.battery !== null && b.battery >= lo && b.battery < hi).length, 0));
+  }
+
+  // Shown only when more than 1 bar is selected (at 1 bar the total already is the 1-bar count).
+  let barCards = '';
+  if (selectedBars > 1) {
+    const oneBar = barCounts[0];
+    const oneBarShare = top10Total ? (oneBar / top10Total * 100).toFixed(1) : '0.0';
+    const breakdown = barCounts.map((c, i) => `${i + 1}-bar: ${c}`).join(' · ');
+    barCards = `
+    <div class="card warn"><div class="num">${oneBar}</div><div class="label">1-bar (below 20%) e-bikes at top 10 stations — ${oneBarShare}% of the ${top10Total}</div></div>
+    <div class="card"><div class="num">${top10Total}</div><div class="label">Breakdown of the ${top10Total} by bar level<br>${breakdown}</div></div>`;
+  }
+
   document.getElementById('projection').innerHTML = `
-    <div class="card warn"><div class="num">${top10Total}</div><div class="label">Low-battery e-bikes at top 10 stations (${shareOfLow}% of all low)</div></div>
+    <div class="card warn"><div class="num">${top10Total}</div><div class="label">Low-battery e-bikes at top 10 stations (${shareOfLow}% of all low)</div></div>${barCards}
     <div class="card good"><div class="num">${pctProjected}%</div><div class="label">Projected system-wide below ${batteryThreshold}% after servicing top 10 (${projectedBelow} bikes, down ${pctDrop} pts from ${pctBelow}%)</div></div>
   `;
 
